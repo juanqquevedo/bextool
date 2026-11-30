@@ -6,25 +6,21 @@ import { initFoldersModule } from './modules/assets.js';
   const HOST_ID = '__qa_command_center_host__';
   const existingHost = document.getElementById(HOST_ID);
 
-  // Toggle: si ya está abierto, lo cierra al hacer clic en el bookmarklet
   if (existingHost) {
     existingHost.remove();
     return;
   }
 
-  // 1. Host en Shadow DOM para aislar estilos
   const host = document.createElement('div');
   host.id = HOST_ID;
   document.body.appendChild(host);
 
   const shadow = host.attachShadow({ mode: 'open' });
 
-  // 2. Estilos encapsulados
   const style = document.createElement('style');
   style.textContent = cssContent;
   shadow.appendChild(style);
 
-  // 3. Estructura base con pestañas
   const container = document.createElement('div');
   container.className = 'tool-window';
   container.innerHTML = `
@@ -43,12 +39,10 @@ import { initFoldersModule } from './modules/assets.js';
   `;
   shadow.appendChild(container);
 
-  // Evento de cierre (✕)
   shadow.getElementById('btn-close-widget').addEventListener('click', () => {
     host.remove();
   });
 
-  // Manejador de navegación por pestañas
   const tabButtons = shadow.querySelectorAll('.tab-btn');
   const tabContents = shadow.querySelectorAll('.tab-content');
   tabButtons.forEach(btn => {
@@ -62,7 +56,7 @@ import { initFoldersModule } from './modules/assets.js';
   });
 
   const sourceUrl = window.location.href;
-  const hasPendingJiraBug = window.location.hash.startsWith('#bextool_bug=');
+  const currentHash = window.location.hash;
 
   // Inicializar Módulo 1 (Pistol)
   const pistolContainer = shadow.getElementById('view-pistol');
@@ -72,8 +66,10 @@ import { initFoldersModule } from './modules/assets.js';
   const foldersContainer = shadow.getElementById('view-modulo2');
   initFoldersModule(foldersContainer);
 
-  // Si venimos de una auditoría hacia Jira, abrir directamente el tab Assets Folders
-  if (hasPendingJiraBug || window.location.hostname.includes('atlassian.net')) {
+  // Enrutamiento automático de pestaña al llegar a Jira
+  if (currentHash.startsWith('#bextool_pistol=')) {
+    shadow.querySelector('[data-tab="pistol"]')?.click();
+  } else if (currentHash.startsWith('#bextool_bug=')) {
     shadow.querySelector('[data-tab="modulo2"]')?.click();
   }
 })();

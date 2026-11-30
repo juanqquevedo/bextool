@@ -2,6 +2,7 @@ import { ENV } from '../config/env.js';
 import { getParentIssueDetails, createLinkedBug } from '../services/jiraService.js';
 
 const LOCALE_FOLDER_REGEX = /^[a-z]{2}[-_][a-z]{2}$/i;
+const QUEUE_STORAGE_KEY = 'bextool_dam_audit_queue';
 
 // Configuración exclusiva de este módulo
 const ASSETS_BUG_CUSTOM_FIELDS = {
@@ -33,6 +34,29 @@ const TLD_LOCALE_MAP = {
   'ar': 'es-ar'
 };
 
+// =========================================================================
+// MANEJO DE COLA DE AUDITORÍAS (Compartida entre pestañas del mismo dominio)
+// =========================================================================
+function getAuditQueue() {
+  try {
+    const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : { parentKey: '', items: [] };
+  } catch {
+    return { parentKey: '', items: [] };
+  }
+}
+
+function saveAuditQueue(queue) {
+  localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queue));
+}
+
+function clearAuditQueue() {
+  localStorage.removeItem(QUEUE_STORAGE_KEY);
+}
+
+// =========================================================================
+// UTILIDADES DE DETECCIÓN Y FORMATO
+// =========================================================================
 function resolveCustomField14394(teamName, teamId) {
   if (!teamName && !teamId) return undefined;
 
@@ -212,10 +236,11 @@ export function initFoldersModule(container) {
 }
 
 // =========================================================================
-// MODO 1: ESCÁNER EN LA TIENDA
+// MODO 1: ESCÁNER EN LA TIENDA + COLA DE PESTAÑAS
 // =========================================================================
 function renderStoreAuditMode(container) {
   const currentLocale = detectPageLocale(window.location.href);
+  const initialQueue = getAuditQueue();
 
   container.innerHTML = `
     <div class="folders-module" style="font-size:12px;">
@@ -227,25 +252,40 @@ function renderStoreAuditMode(container) {
 
       <button id="btn-scan-folders" class="action-btn">🔍 Validar Carpetas de content/dam</button>
 
+      <!-- Panel de Cola Multi-Pestaña (Visible si hay URLs acumuladas o errores detectados) -->
+      <div id="jira-queue-box" style="display:${initialQueue.items.length > 0 ? 'block' : 'none'}; background:#0f172a; border:1px solid #38bdf8; border-radius:6px; padding:10px; margin-top:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <span style="color:#38bdf8; font-weight:600;">📋 Cola para Jira (<span id="queue-count">${initialQueue.items.length}</span> URL(s))</span>
+          <button id="btn-clear-queue" type="button" style="background:transparent; border:1px solid #475569; color:#94a3b8; border-radius:4px; padding:2px 6px; font-size:10px; cursor:pointer;">
+            🗑️ Limpiar cola
+          </button>
+        </div>
+
+        <label class="field-label">Ticket Principal (Parent Key):</label>
+        <input type="text" id="parent-issue-key" class="field-input" placeholder="Ej: BEX-47635" value="${escapeHtml(initialQueue.parentKey)}" style="margin-bottom:8px;" />
+
+        <!-- Botón para encolar la pestaña actual (aparece al detectar errores en esta página) -->
+        <button id="btn-add-to-queue" type="button" class="action-btn" style="display:none; background:#0d9488; width:100%; margin-bottom:6px;">
+          ➕ Agregar esta pestaña a la cola
+        </button>
+
+        <!-- Lista de URLs ya encoladas -->
+        <div id="queued-urls-list" style="max-height:110px; overflow-y:auto; display:flex; flex-direction:column; gap:4px; margin-bottom:8px;"></div>
+
+        <button id="btn-send-to-jira" type="button" class="action-btn" style="background:#0284c7; width:100%;" ${initialQueue.items.length === 0 ? 'disabled' : ''}>
+          ↗ Enviar Cola a Jira y Crear Bug Linked
+        </button>
+        <div style="margin-top:6px; font-size:10px; color:#94a3b8;">
+          Puedes auditar varias pestañas de este sitio y agregarlas antes de enviar a Jira.
+        </div>
+      </div>
+
       <div id="folders-result" style="margin-top:14px; display:none;">
         <div id="folder-status-banner" style="padding:10px; border-radius:6px; font-weight:600; margin-bottom:12px;"></div>
 
         <div id="invalid-paths-box" style="display:none; background:#1e1b24; border:1px solid #ef4444; border-radius:6px; padding:10px; margin-bottom:10px;">
-          <div style="color:#f87171; font-weight:600; margin-bottom:8px;">🚨 Rutas exactas con región incorrecta:</div>
+          <div style="color:#f87171; font-weight:600; margin-bottom:8px;">🚨 Rutas exactas con región incorrecta en esta pestaña:</div>
           <div id="invalid-paths-list" style="max-height:180px; overflow-y:auto; display:flex; flex-direction:column; gap:6px;"></div>
-        </div>
-
-        <div id="jira-bug-box" style="display:none; background:#0f172a; border:1px solid #38bdf8; border-radius:6px; padding:10px; margin-bottom:10px;">
-          <div style="color:#38bdf8; font-weight:600; margin-bottom:6px;">🐞 Reportar Bug en Jira (${ENV.JIRA_DOMAIN})</div>
-          <label class="field-label">Ticket Principal (Parent Key):</label>
-          <input type="text" id="parent-issue-key" class="field-input" placeholder="Ej: BEX-47635" style="margin-bottom:8px;" />
-          
-          <button id="btn-send-to-jira" type="button" class="action-btn" style="background:#0284c7; width:100%;">
-            ↗ Abrir en Jira y Crear Bug Linked
-          </button>
-          <div id="jira-bridge-hint" style="margin-top:6px; font-size:10px; color:#94a3b8;">
-            Se abrirá Jira en una nueva pestaña. Al cargar, pulsa el marcador <strong>BEX Tool</strong> allí para crear el ticket automáticamente.
-          </div>
         </div>
 
         <div style="background:#1e293b; border:1px solid #334155; border-radius:6px; padding:10px; margin-bottom:10px;">
@@ -269,10 +309,73 @@ function renderStoreAuditMode(container) {
   const invalidPathsList = container.querySelector('#invalid-paths-list');
   const localesList = container.querySelector('#locales-detected-list');
   const neutralList = container.querySelector('#neutral-detected-list');
-  const jiraBugBox = container.querySelector('#jira-bug-box');
+
+  const jiraQueueBox = container.querySelector('#jira-queue-box');
+  const queueCountEl = container.querySelector('#queue-count');
+  const queuedUrlsList = container.querySelector('#queued-urls-list');
+  const parentKeyInput = container.querySelector('#parent-issue-key');
+  const btnAddToQueue = container.querySelector('#btn-add-to-queue');
+  const btnClearQueue = container.querySelector('#btn-clear-queue');
   const btnSendToJira = container.querySelector('#btn-send-to-jira');
 
   let lastReport = null;
+
+  // Renderizar visualmente el estado de la cola compartida
+  function refreshQueueUI() {
+    const queue = getAuditQueue();
+    queueCountEl.textContent = queue.items.length;
+
+    if (queue.parentKey && !parentKeyInput.value) {
+      parentKeyInput.value = queue.parentKey;
+    }
+
+    if (queue.items.length > 0 || (lastReport && lastReport.invalidEntries.length > 0)) {
+      jiraQueueBox.style.display = 'block';
+    } else {
+      jiraQueueBox.style.display = 'none';
+    }
+
+    btnSendToJira.disabled = queue.items.length === 0;
+    btnSendToJira.textContent = queue.items.length > 0
+      ? `↗ Enviar ${queue.items.length} URL(s) a Jira y Crear Bug`
+      : '↗ Enviar Cola a Jira y Crear Bug Linked';
+
+    queuedUrlsList.innerHTML = queue.items.map((item, idx) => `
+      <div style="display:flex; justify-content:space-between; align-items:center; background:#1e293b; border:1px solid #334155; border-radius:4px; padding:4px 6px; font-size:10px; color:#e2e8f0;">
+        <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:230px;" title="${escapeHtml(item.url)}">
+          <strong>#${idx + 1}</strong> (${item.invalidPaths.length} err) - ${escapeHtml(new URL(item.url).pathname)}
+        </div>
+        <button type="button" data-remove-idx="${idx}" style="background:transparent; border:none; color:#f87171; cursor:pointer; font-weight:700; padding:0 4px;" title="Quitar de la cola">✕</button>
+      </div>
+    `).join('');
+
+    // Listeners para eliminar una URL puntual de la cola
+    queuedUrlsList.querySelectorAll('[data-remove-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.removeIdx);
+        const current = getAuditQueue();
+        current.items.splice(idx, 1);
+        saveAuditQueue(current);
+        refreshQueueUI();
+      });
+    });
+  }
+
+  // Sincronizar en tiempo real si se agregan pestañas desde otra tab del mismo dominio
+  window.addEventListener('storage', (e) => {
+    if (e.key === QUEUE_STORAGE_KEY) {
+      refreshQueueUI();
+    }
+  });
+
+  // Persistir el Parent Key mientras se escribe para compartirlo entre pestañas
+  parentKeyInput.addEventListener('input', () => {
+    const queue = getAuditQueue();
+    queue.parentKey = parentKeyInput.value.trim().toUpperCase();
+    saveAuditQueue(queue);
+  });
+
+  refreshQueueUI();
 
   btnScan.addEventListener('click', () => {
     btnScan.disabled = true;
@@ -289,7 +392,14 @@ function renderStoreAuditMode(container) {
       statusBanner.textContent = `❌ Se encontraron ${lastReport.invalidEntries.length} recurso(s) en carpetas de otra región.`;
 
       invalidPathsBox.style.display = 'block';
-      jiraBugBox.style.display = 'block';
+      jiraQueueBox.style.display = 'block';
+      btnAddToQueue.style.display = 'block';
+
+      const currentQueue = getAuditQueue();
+      const alreadyQueued = currentQueue.items.some(i => i.url === window.location.href);
+      btnAddToQueue.textContent = alreadyQueued
+        ? '🔄 Actualizar esta pestaña en la cola'
+        : '➕ Agregar esta pestaña a la cola';
 
       invalidPathsList.innerHTML = lastReport.invalidEntries.map(entry => {
         const highlightedPath = escapeHtml(entry.pathname).replace(
@@ -311,7 +421,7 @@ function renderStoreAuditMode(container) {
       statusBanner.textContent = '✅ Correcto: Ninguna carpeta pertenece a una región o idioma ajeno.';
       invalidPathsBox.style.display = 'none';
       invalidPathsList.innerHTML = '';
-      jiraBugBox.style.display = 'none';
+      btnAddToQueue.style.display = 'none';
     }
 
     const invalidFolderNames = new Set(lastReport.invalidEntries.map(e => e.folder));
@@ -327,27 +437,70 @@ function renderStoreAuditMode(container) {
     btnScan.disabled = false;
   });
 
+  // Agregar o actualizar la pestaña actual en la cola compartida
+  btnAddToQueue.addEventListener('click', () => {
+    if (!lastReport || lastReport.invalidEntries.length === 0) return;
+
+    const queue = getAuditQueue();
+    const currentUrl = window.location.href;
+    const newEntry = {
+      url: currentUrl,
+      locale: inputLocale.value.trim(),
+      invalidPaths: lastReport.invalidEntries.map(e => e.pathname),
+    };
+
+    const existingIdx = queue.items.findIndex(item => item.url === currentUrl);
+    if (existingIdx >= 0) {
+      queue.items[existingIdx] = newEntry;
+    } else {
+      queue.items.push(newEntry);
+    }
+
+    if (parentKeyInput.value.trim()) {
+      queue.parentKey = parentKeyInput.value.trim().toUpperCase();
+    }
+
+    saveAuditQueue(queue);
+    btnAddToQueue.textContent = '✅ Pestaña agregada a la cola';
+    refreshQueueUI();
+  });
+
+  // Vaciar toda la cola
+  btnClearQueue.addEventListener('click', () => {
+    clearAuditQueue();
+    refreshQueueUI();
+  });
+
+  // Enviar toda la cola consolidada hacia Jira
   btnSendToJira.addEventListener('click', () => {
-    const parentKey = container.querySelector('#parent-issue-key').value.trim().toUpperCase();
+    const parentKey = parentKeyInput.value.trim().toUpperCase();
     if (!parentKey) {
       alert('Ingresa el ID del ticket principal (ej. BEX-47635).');
       return;
     }
 
+    const queue = getAuditQueue();
+    if (queue.items.length === 0) {
+      alert('Agrega al menos una pestaña con errores a la cola antes de enviar.');
+      return;
+    }
+
     const payload = {
       parentKey,
-      locale: inputLocale.value.trim(),
-      auditedUrl: window.location.href,
-      invalidPaths: lastReport.invalidEntries.map(e => e.pathname),
+      locale: queue.items[0].locale || inputLocale.value.trim(),
+      audits: queue.items,
     };
 
     const encoded = encodeURIComponent(JSON.stringify(payload));
+    clearAuditQueue();
+    refreshQueueUI();
+
     window.open(`https://${ENV.JIRA_DOMAIN}/browse/${parentKey}#bextool_bug=${encoded}`, '_blank');
   });
 }
 
 // =========================================================================
-// MODO 2: RECEPTOR EN JIRA (Same-Origin, sin CORS ni API Tokens)
+// MODO 2: RECEPTOR EN JIRA (Consolida todas las URLs auditadas en 1 Bug)
 // =========================================================================
 function renderJiraReceiverMode(container) {
   const hash = window.location.hash;
@@ -369,11 +522,11 @@ function renderJiraReceiverMode(container) {
       <div style="font-size:12px; background:#141f33; border:1px solid #334155; border-radius:6px; padding:12px;">
         <div style="color:#38bdf8; font-weight:600; margin-bottom:6px;">🟢 Modo Jira Activo</div>
         <p style="color:#cbd5e1; margin:0 0 8px 0;">
-          No hay un reporte de auditoría DAM pendiente en esta URL.
+          No hay una cola de auditoría DAM pendiente en esta URL.
         </p>
         <p style="color:#94a3b8; font-size:11px; margin:0;">
-          1. Ve a una tienda (ej. hillspet.cl) y ejecuta la validación en <strong>Assets Folders</strong>.<br>
-          2. Pulsa <strong>"↗ Abrir en Jira y Crear Bug Linked"</strong>.<br>
+          1. Audita una o varias pestañas en la tienda y agrégalas a la cola.<br>
+          2. Pulsa <strong>"↗ Enviar Cola a Jira y Crear Bug"</strong>.<br>
           3. Cuando abra esta pestaña, vuelve a pulsar el marcador <strong>BEX Tool</strong>.
         </p>
         ${detectedKey ? `<div style="margin-top:10px; font-size:11px; color:#6ee7b7;">Ticket actual detectado: <strong>${detectedKey}</strong></div>` : ''}
@@ -382,19 +535,32 @@ function renderJiraReceiverMode(container) {
     return;
   }
 
-  const pathsPreview = pendingData.invalidPaths.map(p => `• ${p}`).join('\n');
+  // Compatibilidad con formato multi-URL (audits) o single-URL
+  const audits = pendingData.audits || [
+    {
+      url: pendingData.auditedUrl,
+      locale: pendingData.locale,
+      invalidPaths: pendingData.invalidPaths || [],
+    },
+  ];
+
+  const totalAssetsCount = audits.reduce((acc, item) => acc + item.invalidPaths.length, 0);
+
+  const previewText = audits
+    .map((item, i) => `[${i + 1}] ${item.url}\n${item.invalidPaths.map(p => `   • ${p}`).join('\n')}`)
+    .join('\n\n');
 
   container.innerHTML = `
     <div style="font-size:12px;">
       <div style="background:#064e3b; border:1px solid #10b981; color:#a7f3d0; padding:8px 10px; border-radius:6px; margin-bottom:10px; font-size:11px;">
-        ✅ Datos recibidos desde <strong>${escapeHtml(pendingData.auditedUrl)}</strong>
+        ✅ Cola recibida: <strong>${audits.length} URL(s)</strong> auditadas (${totalAssetsCount} assets fuera de región).
       </div>
 
       <label class="field-label">Ticket Principal (Parent):</label>
       <input type="text" id="jira-parent-key" class="field-input readonly-field" readonly value="${escapeHtml(pendingData.parentKey)}" />
 
-      <label class="field-label">Rutas infractoras a reportar (${pendingData.invalidPaths.length}):</label>
-      <textarea readonly class="field-input" style="height:90px; font-family:monospace; font-size:10px; resize:none;">${escapeHtml(pathsPreview)}</textarea>
+      <label class="field-label">Detalle por URL auditada:</label>
+      <textarea readonly class="field-input" style="height:120px; font-family:monospace; font-size:10px; resize:vertical;">${escapeHtml(previewText)}</textarea>
 
       <button id="btn-confirm-create-bug" class="action-btn" style="background:#dc2626; width:100%; margin-top:8px;">
         🚀 Confirmar y Crear Bug Linked
@@ -415,15 +581,23 @@ function renderJiraReceiverMode(container) {
       logBox.textContent = `⏳ Leyendo campos de ${parentKey}...`;
       const parentDetails = await getParentIssueDetails(parentKey);
 
-      const brand = parentDetails.brand || inferBrandFromUrl(pendingData.auditedUrl);
+      const firstUrl = audits[0]?.url || '';
+      const brand = parentDetails.brand || inferBrandFromUrl(firstUrl);
       const langCountry = formatLanguageCountry(pendingData.locale);
-      const bugSummary = `Asset Storage: DAM Folder Structure | Non local asset (Reco) ${brand} ${langCountry}:`;
+      const bugSummary = `Asset Storage: DAM Folder Structure | Non local asset (Reco) ${brand} ${langCountry}`;
       const calculatedDueDate = addBusinessDays(5);
 
+      // Construir descripción en inglés relacionando cada URL auditada con sus rutas
+      const urlSections = audits
+        .map((item, idx) => {
+          const pathsLines = item.invalidPaths.map(p => `- ${p}`).join('\n');
+          return `${idx + 1}. Audited URL: ${item.url} (Expected locale: ${item.locale})\n${pathsLines}`;
+        })
+        .join('\n\n');
+
       const descriptionText =
-        `Assets were detected under /content/dam/ whose regional folder does not match the expected page locale (${pendingData.locale}).\n\n` +
-        `Audited URL: ${pendingData.auditedUrl}\n\n` +
-        `Detected asset paths:\n${pendingData.invalidPaths.map(p => `- ${p}`).join('\n')}`;
+        `Assets were detected under /content/dam/ whose regional folders do not match the expected page locale:\n\n` +
+        `${urlSections}`;
 
       const cf14394Value = resolveCustomField14394(parentDetails.teamName, parentDetails.teamId);
 
