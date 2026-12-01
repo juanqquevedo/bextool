@@ -94,21 +94,24 @@ export function detectPageLocale(url) {
     const parsed = new URL(url);
     const pathParts = parsed.pathname.toLowerCase().split('/').filter(Boolean);
 
+    // 1. Prioridad 1: Carpeta explícita en la URL (ej: colgate.com/es-cl/...)
     for (const part of pathParts) {
       if (LOCALE_FOLDER_REGEX.test(part)) {
         return part.replace('_', '-');
       }
     }
 
-    const htmlLang = document.documentElement.lang;
-    if (htmlLang && LOCALE_FOLDER_REGEX.test(htmlLang.trim())) {
-      return htmlLang.trim().toLowerCase().replace('_', '-');
-    }
-
+    // 2. Prioridad 2: Dominio específico de país (ej: hillspet.cl -> es-cl)
     const hostParts = parsed.hostname.toLowerCase().split('.');
     const tld = hostParts[hostParts.length - 1];
     if (TLD_LOCALE_MAP[tld]) {
       return TLD_LOCALE_MAP[tld];
+    }
+
+    // 3. Prioridad 3: Atributo lang del HTML (solo si es dominio .com sin carpeta)
+    const htmlLang = document.documentElement.lang;
+    if (htmlLang && LOCALE_FOLDER_REGEX.test(htmlLang.trim())) {
+      return htmlLang.trim().toLowerCase().replace('_', '-');
     }
   } catch {}
   return 'en-us';
